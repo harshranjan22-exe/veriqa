@@ -3,6 +3,7 @@
 
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +44,34 @@ def frozen():
         if path.exists()
         else {}
     )
+
+
+# ---------------------------------------------------------------------
+# Export helper for Custom PDF Q&A history
+# ---------------------------------------------------------------------
+
+def format_qa_history_markdown(history: list[dict]) -> str:
+    lines = ["# VeriQA — Custom PDF Q&A Session History", ""]
+
+    for idx, item in enumerate(history, start=1):
+        lines.append(f"## Q{idx}: {item['question']}")
+        lines.append(f"- **Time:** {item['timestamp']}")
+
+        if item["abstained"]:
+            lines.append("- **Status:** Abstained")
+            lines.append(f"- **Reason:** {item['answer']}")
+        else:
+            lines.append(f"- **Answer:** {item['answer']}")
+            if item["citation"]:
+                lines.append(f"- **{item['citation']}**")
+            if item["match_score"] is not None:
+                lines.append(
+                    f"- **Relative match score:** {item['match_score']:.3f}"
+                )
+
+        lines.append("")
+
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------
@@ -235,9 +264,12 @@ with tab_pdf:
         "and ask questions with page-level source references."
     )
 
-    # Each Streamlit session has its own PDF service.
+    # Each Streamlit session has its own PDF service and Q&A history.
     if "pdf_qa_service" not in st.session_state:
         st.session_state["pdf_qa_service"] = PDFQAService()
+
+    if "pdf_qa_history" not in st.session_state:
+        st.session_state["pdf_qa_history"] = []
 
     pdf_svc = st.session_state["pdf_qa_service"]
 
@@ -250,7 +282,7 @@ with tab_pdf:
         help="Upload one or more text-based PDF documents.",
     )
 
-    # Detect changes in uploaded files.
+    # Detect changes in uploaded files and reset history for new docs.
     upload_signature = tuple(
         (file.name, file.size)
         for file in (uploaded_pdfs or [])
@@ -262,7 +294,7 @@ with tab_pdf:
     ):
 
         st.session_state["pdf_qa_indexed"] = False
-
+        st.session_state["pdf_qa_history"] = []
         st.session_state["pdf_upload_signature"] = (
             upload_signature
         )
@@ -285,6 +317,7 @@ with tab_pdf:
             stats = pdf_svc.index_documents(pdf_files)
 
             st.session_state["pdf_qa_indexed"] = True
+            st.session_state["pdf_qa_history"] = []
 
             st.success(
                 f"Successfully indexed "
@@ -348,6 +381,8 @@ with tab_pdf:
                         k=k_pdf,
                     )
 
+                    citation = None
+
                     if result["abstained"]:
 
                         st.warning(
@@ -389,6 +424,24 @@ with tab_pdf:
                             "Relative match score",
                             f"{result['match_score']:.3f}",
                         )
+
+                    # Save this turn to session Q&A history.
+                    st.session_state["pdf_qa_history"].append({
+                        "timestamp": datetime.now().strftime("%H:%M:%S"),
+                        "question": question.strip(),
+                        "abstained": result["abstained"],
+                        "answer": (
+                            result["reason"]
+                            if result["abstained"]
+                            else result["answer"]
+                        ),
+                        "citation": citation,
+                        "match_score": (
+                            None
+                            if result["abstained"]
+                            else result["match_score"]
+                        ),
+                    })
 
                     # Show all retrieved supporting passages.
                     with st.expander(
@@ -440,6 +493,58 @@ with tab_pdf:
                     st.error(
                         f"Question answering failed: {exc}"
                     )
+
+        # Display session Q&A history and export controls.
+        history = st.session_state.get("pdf_qa_history", [])
+
+        if history:
+
+            st.divider()
+
+            st.subheader(
+                f"Session Q&A history ({len(history)})"
+            )
+
+            col_dl, col_clear, _ = st.columns([1.2, 1, 3])
+
+            with col_dl:
+                st.download_button(
+                    label="Download history (.md)",
+                    data=format_qa_history_markdown(history),
+                    file_name="veriqa_pdf_qa_history.md",
+                    mime="text/markdown",
+                    key="download_pdf_qa_history",
+                )
+
+            with col_clear:
+                if st.button(
+                    "Clear history",
+                    key="clear_pdf_qa_history",
+                ):
+                    st.session_state["pdf_qa_history"] = []
+                    st.rerun()
+
+            for idx, item in enumerate(reversed(history), start=1):
+                turn_number = len(history) - idx + 1
+                header = (
+                    f"Q{turn_number} ({item['timestamp']}): "
+                    f"{item['question']}"
+                )
+
+                with st.expander(header, expanded=(idx == 1)):
+                    if item["abstained"]:
+                        st.warning(
+                            f"Abstained: {item['answer']}"
+                        )
+                    else:
+                        st.write(item["answer"])
+                        if item["citation"]:
+                            st.caption(item["citation"])
+                        if item["match_score"] is not None:
+                            st.caption(
+                                f"Relative match score: "
+                                f"{item['match_score']:.3f}"
+                            )
 
     else:
 
